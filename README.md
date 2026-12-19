@@ -35,8 +35,11 @@ You only need Python 3. No other dependencies. Open a terminal in the game folde
 | `climb` | Climb something |
 | `window` | Go back out through a window |
 | `inventory` / `i` / `inv` | Check what you are carrying |
+| `color on` / `color off` | Turn text colours on or off (free, costs no time) |
 | `help` | Show the command list |
 | `quit` / `exit` / `q` | Quit the game |
+
+Colours are used when the game runs in a terminal. Set `NO_COLOR=1` or type `color off` for plain text.
 
 Natural phrasing such as `talk to bones`, `give rum to bones`, `go south` and `look at note` works too.
 

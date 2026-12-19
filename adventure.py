@@ -5,12 +5,72 @@ Your captain has been arrested by the corrupt governor on false piracy charges.
 Free him before he hangs at dawn.
 """
 
+import os
+import re
 import sys
 import textwrap
 
 WIDTH = 72
 DEADLINE = 50  # actions until dawn
 WARN_AT = (20, 10, 5)
+
+# ---------------------------------------------------------------------------
+# Colours (ANSI codes). Off when output is not a terminal or NO_COLOR is set.
+# Type "color off" in the game to turn them off.
+# ---------------------------------------------------------------------------
+RESET = "\033[0m"
+STYLES = {
+    "title": "1;33",  # room names: bold yellow
+    "item": "36",     # CAPITALISED hints: cyan
+    "good": "1;32",   # pickups and the win: bold green
+    "bad": "1;31",    # game over: bold red
+    "warn": "1;33",   # dawn warnings: bold yellow
+}
+HINT = re.compile(r"\b[A-Z][A-Z']+(?: [A-Z][A-Z']+)*\b")
+
+
+def _colour_default():
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR"):
+        return True
+    return sys.stdout.isatty()
+
+
+COLOR = _colour_default()
+
+
+def set_color(on):
+    global COLOR
+    COLOR = on
+    if on and os.name == "nt":
+        os.system("")  # lets older Windows consoles read colour codes
+
+
+set_color(COLOR)
+
+
+def paint(text, style):
+    if not COLOR:
+        return text
+    return f"\033[{STYLES[style]}m{text}{RESET}"
+
+
+def decorate(text):
+    """Colour text that is already wrapped, so line breaks stay correct."""
+    if not COLOR:
+        return text
+    out = []
+    for line in text.split("\n"):
+        if "YOU WIN" in line:
+            out.append(paint(line, "good"))
+        elif "GAME OVER" in line:
+            out.append(paint(line, "bad"))
+        elif line.startswith("** "):
+            out.append(paint(line, "warn" if "Dawn" in line else "good"))
+        else:
+            out.append(HINT.sub(lambda m: paint(m.group(0), "item"), line))
+    return "\n".join(out)
 
 
 def wrap(text):
@@ -21,7 +81,7 @@ def wrap(text):
             result.append("")
         else:
             result.extend(textwrap.wrap(line.strip(), WIDTH))
-    return "\n".join(result)
+    return decorate("\n".join(result))
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +258,7 @@ ROOMS = {
 # ---------------------------------------------------------------------------
 def do_look(state):
     room = ROOMS[state.location]
-    print(f"\n— {room['name']} —")
+    print("\n" + paint(f"— {room['name']} —", "title"))
     print(wrap(room["description"]))
 
 
@@ -230,7 +290,7 @@ def do_read(state, what):
         if "ledger" not in state.inventory:
             state.inventory.append("ledger")
             state.flags.add("has_ledger")
-            print("\n** You take the LEDGER. **")
+            print("\n" + wrap("** You take the LEDGER. **"))
     else:
         print("\nThere's nothing particular to read here by that name.")
 
@@ -284,7 +344,7 @@ def do_talk(state, who):
             ))
             state.inventory.append("testimony")
             state.flags.add("has_testimony")
-            print("\n** You received the sealed TESTIMONY. **")
+            print("\n" + wrap("** You received the sealed TESTIMONY. **"))
         else:
             print(wrap(
                 "\nFather Ignacio looks up wearily. \"I have heard about your "
@@ -380,7 +440,7 @@ def do_buy(state, what):
                 "\nYou hand over two coins and receive a fine bottle of "
                 "aged Caribbean rum. The merchant winks."
             ))
-            print("\n** You got a bottle of RUM. **")
+            print("\n" + wrap("** You got a bottle of RUM. **"))
     else:
         print("\nYou can't buy that here.")
 
@@ -418,7 +478,7 @@ def do_give(state, what):
         ))
         if "coin" not in state.inventory:
             state.inventory.append("coin")
-            print("** You got a silver COIN. **")
+            print(wrap("** You got a silver COIN. **"))
     elif (state.location == "alley" and what == "coin" and "coin" in state.inventory
           and "has_key" not in state.flags):
         state.inventory.remove("coin")
@@ -431,7 +491,7 @@ def do_give(state, what):
             "\"This opens the back gate to the mansion garden. Nicked it off "
             "a sleeping guard last week. Don't tell anyone where you got it.\""
         ))
-        print("\n** You got a GARDEN KEY. **")
+        print("\n" + wrap("** You got a GARDEN KEY. **"))
     else:
         if what in state.inventory:
             print("\nNobody here wants that.")
@@ -512,6 +572,7 @@ def do_help():
         "  climb          — Climb something\n"
         "  window         — Go through a window\n"
         "  inventory / i  — Check your inventory\n"
+        "  color on/off   — Turn text colours on or off\n"
         "  help           — Show this help\n"
         "  quit           — Quit the game\n"
     ))
@@ -535,7 +596,7 @@ def do_move(state, direction):
 
         state.location = dest
         new_room = ROOMS[state.location]
-        print(f"\n— {new_room['name']} —")
+        print("\n" + paint(f"— {new_room['name']} —", "title"))
         if state.location in state.visited:
             print(wrap(new_room["description_short"]))
         else:
@@ -610,7 +671,7 @@ def check_deadline(state):
         print("=" * WIDTH)
         sys.exit(0)
     if left in WARN_AT:
-        print(f"\n** Dawn is coming: {left} actions left. **")
+        print("\n" + wrap(f"** Dawn is coming: {left} actions left. **"))
 
 
 # ---------------------------------------------------------------------------
@@ -618,7 +679,7 @@ def check_deadline(state):
 # ---------------------------------------------------------------------------
 def main():
     print("=" * WIDTH)
-    print("          P U E R T O   M A R A V I L L A")
+    print(paint("          P U E R T O   M A R A V I L L A", "title"))
     print("          A Caribbean Text Adventure")
     print("=" * WIDTH)
     print(wrap(
@@ -651,6 +712,10 @@ def main():
         phrase = " ".join(words)
         if phrase == "drink rum":
             print("\n" + wrap(rum_joke(state)))
+            continue
+        if phrase in ("color on", "colour on", "color off", "colour off"):
+            set_color(phrase.endswith("on"))
+            print("\n" + wrap("Colours are on." if COLOR else "Colours are off."))
             continue
         if phrase in EASTER_EGGS:
             print("\n" + wrap(EASTER_EGGS[phrase]))
