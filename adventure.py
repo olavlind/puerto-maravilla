@@ -5,6 +5,8 @@ Your captain has been arrested by the corrupt governor on false piracy charges.
 Free him before he hangs at dawn.
 """
 
+import contextlib
+import io
 import os
 import re
 import sys
@@ -20,11 +22,11 @@ WARN_AT = (20, 10, 5)
 # ---------------------------------------------------------------------------
 RESET = "\033[0m"
 STYLES = {
-    "title": "1;33",  # room names: bold yellow
+    "title": "1;38;5;33",  # headers: bold blue (256-colour 33)
     "item": "36",     # CAPITALISED hints: cyan
     "good": "1;32",   # pickups and the win: bold green
     "bad": "1;31",    # game over: bold red
-    "warn": "1;33",   # dawn warnings: bold yellow
+    "warn": "1;38;5;33",   # dawn warnings: same blue
 }
 HINT = re.compile(r"\b[A-Z][A-Z']+(?: [A-Z][A-Z']+)*\b")
 
@@ -258,7 +260,6 @@ ROOMS = {
 # ---------------------------------------------------------------------------
 def do_look(state):
     room = ROOMS[state.location]
-    print("\n" + paint(f"— {room['name']} —", "title"))
     print(wrap(room["description"]))
 
 
@@ -596,7 +597,6 @@ def do_move(state, direction):
 
         state.location = dest
         new_room = ROOMS[state.location]
-        print("\n" + paint(f"— {new_room['name']} —", "title"))
         if state.location in state.visited:
             print(wrap(new_room["description_short"]))
         else:
@@ -659,6 +659,98 @@ def rum_joke(state):
     return "You have no rum. This is the true tragedy."
 
 
+# ---------------------------------------------------------------------------
+# Header above each response: a short sentence about what just happened
+# ---------------------------------------------------------------------------
+PLACE = {
+    "harbor": "the harbor", "market": "the market square",
+    "cathedral": "the cathedral", "tavern": "the Rusty Anchor tavern",
+    "plaza": "the town plaza", "mansion": "the mansion gate",
+    "garden": "the mansion garden", "study": "the governor's study",
+    "alley": "the alley", "jail": "the jail",
+}
+PERSON = {
+    "tavern": "Bones", "alley": "the boy", "market": "the rum merchant",
+    "cathedral": "Father Ignacio", "jail": "the jailer", "mansion": "the guards",
+}
+DIRS = {"n": "north", "s": "south", "e": "east", "w": "west"}
+READ_NAMES = {"mast": "note", "letter": "note", "post": "notice",
+              "sign": "notice", "book": "ledger", "desk": "ledger"}
+GIVE_FAILS = ("Nobody here", "You don't have", "Give what",
+              "no one by that name", "You'd better save")
+
+
+def describe(state, before, out):
+    """Say what the last command did, in a few words."""
+    cmd, arg = state.last_cmd, state.last_arg
+    loc0, inv0 = before
+    loc1 = state.location
+    gained = [i for i in state.inventory if i not in inv0]
+    lost = [i for i in inv0 if i not in state.inventory]
+    got = f", got the {gained[0]}" if gained else ""
+
+    if "freed_captain" in state.flags:
+        return "Freed Captain Reyes"
+    if cmd in DIRS or cmd in ("north", "south", "east", "west"):
+        if loc1 != loc0:
+            return f"Moved to {PLACE[loc1]}"
+        if "locked" in out:
+            return "The way is locked"
+        return f"Could not go {DIRS[cmd[0]]}"
+    if cmd == "look":
+        return f"Looking at {PLACE[loc1]}"
+    if cmd == "read":
+        if out.lstrip().startswith("There's nothing"):
+            return "Nothing to read here"
+        if "ledger" in gained:
+            return "Took the ledger"
+        return f"Reading the {READ_NAMES.get(arg, arg) or 'text'}"
+    if cmd in ("talk", "speak"):
+        if "no one by that name" in out:
+            return "Nobody to talk to"
+        who = "Captain Reyes" if loc1 == "jail" and arg in ("captain", "reyes") \
+            else PERSON.get(loc1, "someone")
+        return f"Talking to {who}{got}"
+    if cmd == "buy":
+        return "Bought the rum" if "rum" in gained else "Nothing bought"
+    if cmd == "give":
+        if "rum" in gained:
+            return "Bought the rum"
+        if any(f in out for f in GIVE_FAILS):
+            return "Nothing given"
+        who = PERSON.get(loc0, "someone")
+        if lost:
+            item = "coin" if "coin" in lost[0] else lost[0]
+            return f"Gave the {item} to {who}{got}"
+        return f"Showed the {arg or 'item'} to {who}{got}"
+    if cmd in ("climb", "climb tree"):
+        if loc1 != loc0:
+            return f"Climbed into {PLACE[loc1]}"
+        return "The way is locked" if "locked" in out else "Nothing to climb"
+    if cmd == "window":
+        return f"Went back out to {PLACE[loc1]}" if loc1 != loc0 else "No window here"
+    if cmd in ("inventory", "i", "inv"):
+        return "Checking your inventory"
+    if cmd == "help":
+        return "Reading the help"
+    if cmd in ("quit", "exit", "q"):
+        return "Leaving the game"
+    if cmd == "egg":
+        return "Trying something silly"
+    if cmd == "rum":
+        return "Eyeing the rum"
+    if cmd == "color":
+        return "Colours on" if COLOR else "Colours off"
+    return "Did not understand that"
+
+
+def show_header(text):
+    bar = "=" * 30
+    print(paint(bar, "title"))
+    print(paint(text, "title"))
+    print(paint(bar, "title"))
+
+
 def check_deadline(state):
     left = DEADLINE - state.time_used
     if left <= 0:
@@ -709,81 +801,110 @@ def main():
         if not words:
             continue
 
-        phrase = " ".join(words)
-        if phrase == "drink rum":
-            print("\n" + wrap(rum_joke(state)))
-            continue
-        if phrase in ("color on", "colour on", "color off", "colour off"):
-            set_color(phrase.endswith("on"))
-            print("\n" + wrap("Colours are on." if COLOR else "Colours are off."))
-            continue
-        if phrase in EASTER_EGGS:
-            print("\n" + wrap(EASTER_EGGS[phrase]))
-            continue
-
-        state.turns += 1
-        words = ["coin" if w == "coins" else w for w in words]
-        cmd = words[0]
-        arg = " ".join(words[1:])
-
-        # "give rum to bones", "give bones rum", "show ledger to father"
-        if cmd in ("give", "show", "pay"):
-            if cmd == "pay" and arg in RECIPIENTS["market"]:
-                arg = "coin to " + arg
-            cmd = "give"
-            here = RECIPIENTS.get(state.location, ())
-            if " to " in arg:
-                arg, who = arg.split(" to ", 1)
-                if who not in here:
-                    print("\nThere's no one by that name here to give it to.")
-                    continue
-            else:
-                for name in sorted(here, key=len, reverse=True):
-                    if arg.startswith(name + " "):
-                        arg = arg[len(name) + 1:]
-                        break
-
-        if cmd == "take":
-            cmd = "read"
-
-        # Looking, inventory, help and typos cost no time
-        if cmd in ("n", "s", "e", "w", "north", "south", "east", "west",
-                   "read", "talk", "speak", "buy", "give", "climb", "window"):
-            state.time_used += 1
-
-        if cmd in ("n", "north"):
-            do_move(state, "n")
-        elif cmd in ("s", "south"):
-            do_move(state, "s")
-        elif cmd in ("e", "east"):
-            do_move(state, "e")
-        elif cmd in ("w", "west"):
-            do_move(state, "w")
-        elif cmd == "look":
-            do_look(state)
-        elif cmd == "read":
-            do_read(state, arg)
-        elif cmd in ("talk", "speak"):
-            do_talk(state, arg)
-        elif cmd == "buy":
-            do_buy(state, arg)
-        elif cmd == "give":
-            do_give(state, arg)
-        elif cmd in ("climb", "climb tree"):
-            do_climb(state)
-        elif cmd == "window":
-            do_window(state)
-        elif cmd in ("inventory", "i", "inv"):
-            do_inventory(state)
-        elif cmd == "help":
-            do_help()
-        elif cmd in ("quit", "exit", "q"):
-            print("Farewell, sailor.")
+        # Run the command with its output held back, so a header that says
+        # what happened can be printed first.
+        before = (state.location, list(state.inventory))
+        buf = io.StringIO()
+        ended = False
+        keep_going = True
+        try:
+            with contextlib.redirect_stdout(buf):
+                keep_going = process(state, words)
+        except SystemExit:
+            ended = True
+        out = buf.getvalue()
+        show_header(describe(state, before, out))
+        print(out, end="")
+        if ended:
+            sys.exit(0)
+        if not keep_going:
             break
-        else:
-            print("I don't understand that. Type 'help' for commands.")
 
-        check_deadline(state)
+
+def process(state, words):
+    """Run one typed command. Returns False when the player quits."""
+    state.last_cmd, state.last_arg = words[0], " ".join(words[1:])
+    phrase = " ".join(words)
+    if phrase == "drink rum":
+        state.last_cmd = "rum"
+        print("\n" + wrap(rum_joke(state)))
+        return True
+    if phrase in ("color on", "colour on", "color off", "colour off"):
+        state.last_cmd = "color"
+        set_color(phrase.endswith("on"))
+        print("\n" + wrap("Colours are on." if COLOR else "Colours are off."))
+        return True
+    if phrase in EASTER_EGGS:
+        state.last_cmd = "egg"
+        print("\n" + wrap(EASTER_EGGS[phrase]))
+        return True
+
+    state.turns += 1
+    words = ["coin" if w == "coins" else w for w in words]
+    cmd = words[0]
+    arg = " ".join(words[1:])
+
+    # "give rum to bones", "give bones rum", "show ledger to father"
+    if cmd in ("give", "show", "pay"):
+        if cmd == "pay" and arg in RECIPIENTS["market"]:
+            arg = "coin to " + arg
+        cmd = "give"
+        here = RECIPIENTS.get(state.location, ())
+        if " to " in arg:
+            arg, who = arg.split(" to ", 1)
+            if who not in here:
+                state.last_cmd, state.last_arg = cmd, arg
+                print("\nThere's no one by that name here to give it to.")
+                return True
+        else:
+            for name in sorted(here, key=len, reverse=True):
+                if arg.startswith(name + " "):
+                    arg = arg[len(name) + 1:]
+                    break
+
+    if cmd == "take":
+        cmd = "read"
+    state.last_cmd, state.last_arg = cmd, arg
+
+    # Looking, inventory, help and typos cost no time
+    if cmd in ("n", "s", "e", "w", "north", "south", "east", "west",
+               "read", "talk", "speak", "buy", "give", "climb", "window"):
+        state.time_used += 1
+
+    if cmd in ("n", "north"):
+        do_move(state, "n")
+    elif cmd in ("s", "south"):
+        do_move(state, "s")
+    elif cmd in ("e", "east"):
+        do_move(state, "e")
+    elif cmd in ("w", "west"):
+        do_move(state, "w")
+    elif cmd == "look":
+        do_look(state)
+    elif cmd == "read":
+        do_read(state, arg)
+    elif cmd in ("talk", "speak"):
+        do_talk(state, arg)
+    elif cmd == "buy":
+        do_buy(state, arg)
+    elif cmd == "give":
+        do_give(state, arg)
+    elif cmd in ("climb", "climb tree"):
+        do_climb(state)
+    elif cmd == "window":
+        do_window(state)
+    elif cmd in ("inventory", "i", "inv"):
+        do_inventory(state)
+    elif cmd == "help":
+        do_help()
+    elif cmd in ("quit", "exit", "q"):
+        print("Farewell, sailor.")
+        return False
+    else:
+        print("I don't understand that. Type 'help' for commands.")
+
+    check_deadline(state)
+    return True
 
 
 if __name__ == "__main__":
